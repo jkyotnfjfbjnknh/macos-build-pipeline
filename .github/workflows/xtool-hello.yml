@@ -1,0 +1,74 @@
+name: Build HelloXtool IPA
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag to publish"
+        required: true
+        default: "xtool-hello-v1"
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    name: Build unsigned IPA
+    runs-on: macos-26
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Show toolchain
+        run: |
+          xcodebuild -version
+          swift --version
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Generate Xcode project
+        working-directory: xtool-hello
+        run: xcodegen generate
+
+      - name: Build (unsigned, iphoneos)
+        working-directory: xtool-hello
+        run: |
+          set -euo pipefail
+          xcodebuild build \
+            -project HelloXtool.xcodeproj \
+            -scheme HelloXtool \
+            -configuration Release \
+            -sdk iphoneos \
+            -derivedDataPath build/DerivedData \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY=""
+
+      - name: Package IPA
+        working-directory: xtool-hello
+        run: |
+          set -euo pipefail
+          APP_PATH="$(find build/DerivedData/Build/Products/Release-iphoneos -maxdepth 1 -name '*.app' | head -n 1)"
+          echo "App: $APP_PATH"
+          test -n "$APP_PATH"
+          rm -rf dist && mkdir -p dist/Payload
+          cp -R "$APP_PATH" dist/Payload/
+          cd dist
+          zip -qry HelloXtool.ipa Payload
+          ls -lh HelloXtool.ipa
+          shasum -a 256 HelloXtool.ipa | tee HelloXtool.ipa.sha256
+
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh release create "${{ inputs.tag }}" \
+            xtool-hello/dist/HelloXtool.ipa \
+            xtool-hello/dist/HelloXtool.ipa.sha256 \
+            --title "HelloXtool IPA" \
+            --notes "Unsigned HelloXtool IPA built on GitHub Actions macOS runner." \
+          || gh release upload "${{ inputs.tag }}" \
+            xtool-hello/dist/HelloXtool.ipa \
+            xtool-hello/dist/HelloXtool.ipa.sha256 --clobber
